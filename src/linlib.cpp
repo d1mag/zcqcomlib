@@ -94,9 +94,9 @@ LinStatus linBusOff(LinHandle h)
     return linERR_NOT_IMPLEMENTED;
 }
 
-unsigned long linReadTimer(LinHandle h)
+uint64_t linReadTimer(LinHandle h)
 {
-    return static_cast<unsigned long>(linERR_NOT_IMPLEMENTED);
+    return static_cast<uint64_t>(linERR_NOT_IMPLEMENTED);
 }
 
 LinStatus linWriteMessage(LinHandle h,

@@ -52,6 +52,7 @@
 #define __LINLIB_H
 
 #include <stdlib.h>
+#include <stdint.h>
 
  /**
   * LIN handle
@@ -149,16 +150,11 @@ typedef enum {
  */
 typedef struct {
   /**
-   * Kvaser DRV Lin timestamp - Timestamp in milliseconds of the falling edge of
-   * the synch break of the message. Uses the canlib CAN timer.
+   * UTC timestamp in microseconds at the falling edge of the synch break.
    *
-   * Kvaser LIN Leaf timestamp - Timestamp in milliseconds of the falling edge
-   * of the synch break of the message. Uses the canlib CAN timer.
-   *
-   * \note All Kvaser Leaf with Kvaser MagiSync&tm; are synchronized
-   * (also with CAN channels).
+   * This uses the same UTC time base as CAN timestamps.
    */
-  unsigned long timestamp;
+  uint64_t timestamp;
 
   /**
    * Length of the synch break in microseconds.
@@ -509,17 +505,17 @@ LinStatus LINLIBAPI linBusOff(LinHandle h);
 
 /**
  * \ingroup lin_general
- * Return the current timer value (used for timestamps)
+ * Return the current UTC timer value in microseconds (used for timestamps).
  *
  * \note For convenience, this call returns the timer value instead of passing
  * it in a parameter. This means that if the call fails, it will still return
- * a value (which then is the error code, type casted to a long unsigned
+ * a value (which then is the error code, type casted to a 64-bit unsigned
  * integer - e.g. 0xFFFFFFF2 for \ref linERR_INVHANDLE.
  *
  * \param[in] h        A handle to an open LIN channel.
  * \return If the call succeeds, the present timer value is returned.
  */
-unsigned long LINLIBAPI linReadTimer(LinHandle h);
+uint64_t LINLIBAPI linReadTimer(LinHandle h);
 
 /**
  * \ingroup LIN

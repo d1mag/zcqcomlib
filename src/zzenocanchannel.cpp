@@ -170,6 +170,7 @@ bool ZZenoCANChannel::open(int open_flags)
     max_outstanding_tx_requests = reply.max_pending_tx_msgs;
     base_clock_divisor = std::max(unsigned(reply.base_clock_divisor),1u);
     open_start_ref_timestamp_in_us = uint64_t(reply.clock_start_ref / 70);
+    usb_can_device->observeDeviceTimestampInUs(open_start_ref_timestamp_in_us);
 
     synchToTimerOffset(ZTimeVal(open_start_ref_timestamp_in_us));
     zDebug("Ch%d - open ts %lld", channel_index, open_start_ref_timestamp_in_us);
@@ -730,11 +731,11 @@ ZCANFlags::ReadResult ZZenoCANChannel::readWait(uint32_t& id, uint8_t *msg,
 {
     FifoRxCANMessage rx;
     if (!readFromRXFifo(rx, timeout_in_ms)) {
-        onReadTimeoutCheck();
         return ReadTimeout;
     }
 
     flags = 0;
+    driver_timestmap_in_us = rx.timestamp;
     id = uint32_t(rx.id);
     unsigned msg_bit_count = 0;
     if ( rx.flags & ZenoCANFlagExtended ) {
@@ -775,19 +776,6 @@ ZCANFlags::ReadResult ZZenoCANChannel::readWait(uint32_t& id, uint8_t *msg,
     dlc = std::min(uint8_t(rx.dlc),uint8_t(is_canfd_mode ? 64 : 8));
     msg_bit_count += dlc * 8;
     bus_active_bit_count += msg_bit_count;
-
-    if (!(rx.flags & ZenoCANErrorFrame))
-        driver_timestmap_in_us = uint64_t(rx.timestamp / base_clock_divisor);
-    else
-        driver_timestmap_in_us /= 70;
-
-
-    int64_t adjusted_timestamp_in_us = int64_t(driver_timestmap_in_us);
-    adjusted_timestamp_in_us = caluclateTimeStamp(adjusted_timestamp_in_us,
-                                                  usb_can_device->getDriftFactor());
-    //adjusted_timestamp_in_us += usb_can_device->getT2ClockRef();
-    adjusted_timestamp_in_us += usb_can_device->getUTCClockRef(); // Let timestamp be relative to UTC-time instead.
-    driver_timestmap_in_us = uint64_t(adjusted_timestamp_in_us);
 
     memcpy(msg, rx.data, dlc);
 
@@ -1050,7 +1038,9 @@ void ZZenoCANChannel::queueMessage(ZenoCAN20Message& message)
     }
 
     FifoRxCANMessage* rx_message = rx_message_fifo.writePtr();
-    rx_message->timestamp = message.timestamp | (uint64_t(message.timestamp_msb) << 32);
+    uint64_t device_timestamp = message.timestamp |
+                                (uint64_t(message.timestamp_msb) << 32);
+    rx_message->timestamp = convertTimestampToUTC(device_timestamp, false);
     rx_message->id        = message.id;
     rx_message->flags     = message.flags;
     rx_message->dlc       = message.dlc; // Should be 1-8
@@ -1073,7 +1063,7 @@ void ZZenoCANChannel::queueMessageCANFDP1(ZenoCANFDMessageP1 &message_p1)
         }
 
         FifoRxCANMessage* rx_message = rx_message_fifo.writePtr();
-        rx_message->timestamp = message_p1.timestamp; // This is only 32 bit
+        rx_message->timestamp = convertTimestampToUTC(message_p1.timestamp, true);
         rx_message->id        = message_p1.id;
         rx_message->flags     = message_p1.flags;
         rx_message->dlc       = message_p1.dlc;
@@ -1104,7 +1094,7 @@ void ZZenoCANChannel::queueMessageCANFDP2(ZenoCANFDMessageP2 &message_p2)
         }
 
         FifoRxCANMessage* rx_message = rx_message_fifo.writePtr();
-        rx_message->timestamp = canfd_msg_p1.timestamp;
+        rx_message->timestamp = convertTimestampToUTC(canfd_msg_p1.timestamp, true);
         rx_message->id        = canfd_msg_p1.id;
         rx_message->flags     = canfd_msg_p1.flags;
         rx_message->dlc       = canfd_msg_p1.dlc;
@@ -1138,15 +1128,15 @@ void ZZenoCANChannel::queueMessageCANFDP3(ZenoCANFDMessageP3 &message_p3)
     }
 
     FifoRxCANMessage* rx_message = rx_message_fifo.writePtr();
-    rx_message->timestamp = canfd_msg_p1.timestamp;
+    rx_message->timestamp = convertTimestampToUTC(canfd_msg_p1.timestamp, true);
     rx_message->id        = canfd_msg_p1.id;
     rx_message->flags     = canfd_msg_p1.flags;
     rx_message->dlc       = canfd_msg_p1.dlc;
 
-    dispatchRXEvent(rx_message);
     memcpy(rx_message->data,      canfd_msg_p1.data, 18);
     memcpy(rx_message->data + 18, canfd_msg_p2.data, 28);
     memcpy(rx_message->data + 46, message_p3.data,   canfd_msg_p1.dlc - 46);
+    dispatchRXEvent(rx_message);
 
     rx_message_fifo.write();
 
@@ -1178,7 +1168,9 @@ void ZZenoCANChannel::txAck(ZenoTxCANRequestAck& tx_ack)
             message.dlc = m.dlc;
             message.flags = uint8_t(m.flags | ZenoCANFlagTxAck);
             // message.dlc = tx_ack.dlc;
-            message.timestamp = tx_ack.timestamp | (uint64_t(tx_ack.timestamp_msb) << 32);
+            uint64_t device_timestamp = tx_ack.timestamp |
+                                        (uint64_t(tx_ack.timestamp_msb) << 32);
+            message.timestamp = convertTimestampToUTC(device_timestamp, false);
             memcpy(message.data, m.data, m.dlc);
 
             tx_request_count --;
@@ -1226,6 +1218,15 @@ bool ZZenoCANChannel::getDeviceTimeInUs(int64_t &timestamp_in_us)
     return true;
 }
 
+uint64_t ZZenoCANChannel::convertTimestampToUTC(uint64_t device_timestamp,
+                                                bool timestamp_is_32_bit)
+{
+    int64_t timestamp_in_us = usb_can_device->convertDeviceTimestampToUTC(
+        device_timestamp, base_clock_divisor, timestamp_is_32_bit ? 32 : 64,
+        open_start_ref_timestamp_in_us);
+    return static_cast<uint64_t>(timestamp_in_us);
+}
+
 bool ZZenoCANChannel::getZenoDeviceTimeInUs(int64_t& timestamp_in_us)
 {
     if (!checkOpen()) return false;
@@ -1242,6 +1243,12 @@ bool ZZenoCANChannel::getZenoDeviceTimeInUs(int64_t& timestamp_in_us)
     if (!usb_can_device->sendAndWhaitReply(zenoRequest(cmd), zenoReply(reply))) {
         last_error_text = usb_can_device->getLastErrorText();
         zError("(ZenoUSB) Ch%d failed to read Zeno device clock: %s", channel_index+1, last_error_text.c_str());
+        return false;
+    }
+
+    if (reply.divisor == 0) {
+        last_error_text = "device returned a zero clock divisor";
+        zError("(ZenoUSB) Ch%d %s", channel_index+1, last_error_text.c_str());
         return false;
     }
 

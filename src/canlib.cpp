@@ -397,7 +397,7 @@ canStatus CANLIBAPI canRead (const CanHandle handle,
                              void *msg,
                              unsigned int *dlc,
                              unsigned int *flags,
-                             unsigned long *time)
+                             uint64_t *time)
 {
     auto can_channel = getChannel(handle);
     if ( can_channel == nullptr ) return canERR_INVHANDLE;
@@ -413,7 +413,7 @@ canStatus CANLIBAPI canRead (const CanHandle handle,
         else return canERR_INTERNAL;
     }
 
-    *time = static_cast<unsigned long>(__time);
+    if (time != nullptr) *time = __time;
 
     return canOK;
 }
@@ -423,7 +423,7 @@ canStatus CANLIBAPI canReadWait (const CanHandle handle,
                                  void *msg,
                                  unsigned int  *dlc,
                                  unsigned int  *flags,
-                                 unsigned long *time,
+                                 uint64_t *time,
                                  unsigned long timeout)
 {
     auto can_channel = getChannel(handle);
@@ -442,7 +442,7 @@ canStatus CANLIBAPI canReadWait (const CanHandle handle,
     }
 
     *dlc = __dlc;
-    *time = static_cast<unsigned long>(__time);
+    if (time != nullptr) *time = __time;
 
     return canOK;
 }
@@ -529,23 +529,23 @@ canStatus CANLIBAPI canSetNotify (const CanHandle handle,
         case ZCANChannel::RX:
             can_notify_data.eventType = canEVENT_RX;
             can_notify_data.info.rx.id = long(data.d.msg.id);
-            can_notify_data.info.rx.time = static_cast<unsigned long>(data.timetstamp);
+            can_notify_data.info.rx.time = data.timetstamp;
             break;
 
         case ZCANChannel::TX:
             can_notify_data.eventType = canEVENT_TX;
             can_notify_data.info.tx.id = long(data.d.msg.id);
-            can_notify_data.info.tx.time = static_cast<unsigned long>(data.timetstamp);
+            can_notify_data.info.tx.time = data.timetstamp;
             break;
 
         case ZCANChannel::Error:
             can_notify_data.eventType = canEVENT_ERROR;
-            can_notify_data.info.busErr.time = static_cast<unsigned long>(data.timetstamp);
+            can_notify_data.info.busErr.time = data.timetstamp;
             break;
 
         case ZCANChannel::Status:
             can_notify_data.eventType = canEVENT_STATUS;
-            can_notify_data.info.status.time = static_cast<unsigned long>(data.timetstamp);
+            can_notify_data.info.status.time = data.timetstamp;
             can_notify_data.info.status.busStatus = data.d.status.bus_status;
             can_notify_data.info.status.rxErrorCounter = static_cast<unsigned char>(data.d.status.rx_error_count);
             can_notify_data.info.status.txErrorCounter = static_cast<unsigned char>(data.d.status.tx_error_count);

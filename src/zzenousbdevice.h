@@ -93,6 +93,13 @@ public:
         return zeno_clock_resolution;
     }
 
+    int64_t convertDeviceTimeToUTC(int64_t timestamp_in_us) const;
+    int64_t convertDeviceTimestampToUTC(uint64_t timestamp_in_ticks,
+                                        uint32_t tick_divisor,
+                                        unsigned timestamp_bits,
+                                        uint64_t timestamp_offset_in_us = 0) const;
+    void observeDeviceTimestampInUs(uint64_t timestamp_in_us);
+
     ZZenoCANDriver* getZenoDriver() const {
         return driver;
     }
@@ -104,19 +111,23 @@ public:
     }
 
     bool isInitClockCalibrationDone() const {
+        std::lock_guard<std::mutex> lock(clock_mutex);
         return init_calibrate_count == 0;
     }
     void hex_dump(const void *buffer, std::size_t bufsize, bool showPrintableChars = true);
 
     double getDriftFactor() const {
+        std::lock_guard<std::mutex> lock(clock_mutex);
         return drift_factor;
     }
 
     int64_t getT2ClockRef() const {
+        std::lock_guard<std::mutex> lock(clock_mutex);
         return t2_e_clock_start_ref_in_us;
     }
     int64_t getUTCClockRef() const {
-        return t2_e_clock_start_diff_utc_us;
+        std::lock_guard<std::mutex> lock(clock_mutex);
+        return utc_clock_offset_in_us;
     }
 
 protected:
@@ -188,15 +199,17 @@ protected:
     uint32_t fw_version;
 
     /* Clock info */
+    mutable std::mutex clock_mutex;
     int64_t t2_clock_start_ref_in_us;
     int64_t t2_e_clock_start_ref_in_us;
-    int64_t t2_e_clock_start_diff_utc_us;
+    int64_t utc_clock_offset_in_us;
+    uint64_t latest_device_clock_in_us;
     int init_calibrate_count;
     int64_t drift_time_in_us;
 
     /* Timer drift */
     ZZenoTimerSynch::ZTimeVal time_drift_in_us;
-    double   drift_factor;
+    double drift_factor;
 
 private:
     bool ___queueRequestUnlocked(ZenoCmd* request, std::unique_lock<std::mutex>& lock, int timeout_in_ms);

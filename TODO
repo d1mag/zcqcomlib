@@ -1,0 +1,9 @@
+Validate against real hardware and firmware documentation. The current tests verify the rollover math, but not that CAN, CAN FD, LIN, and clock-interrupt fields use the assumed widths and tick divisors. A recorded USB trace from frames spanning a rollover would be especially useful.
+
+Handle clock-reference staleness explicitly. Rollover recovery chooses the epoch nearest the latest full-width device-clock reading. Track when that reading was received and report or flag timestamps when it is too old to resolve safely.
+
+Make UTC mapping resilient to system-clock changes. The UTC-to-monotonic offset is captured when clock sync starts. NTP or manual wall-clock adjustments afterward can make timestamps diverge from current UTC; periodically refresh the mapping or document that it is fixed for the device session.
+
+Add packet-sequence validation for multi-packet CAN FD frames. P2/P3 currently rely on cached P1/P2 data. Correlating segments would prevent mismatched or stale data—and timestamps—if a segment is lost or reordered.
+
+Consider a versioned timestamp API. The 64-bit timestamp field changes are ABI-breaking. If compatibility with already-built clients matters, provide a new versioned API or struct rather than silently changing the existing layout.

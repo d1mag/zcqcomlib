@@ -49,31 +49,27 @@ public:
 
     virtual bool getDeviceTimeInUs(int64_t& timestamp_in_us) = 0;
 
-    ZTimeVal getLastDriverTimeStampInUs() const {
-        return last_driver_timestamp_in_us;
-    }    
-
-    int64_t caluclateTimeStamp(const int64_t driver_timestamp_in_us, const double drift_factor);
-    void onReadTimeoutCheck();
+    static int64_t unwrapTimestampInUs(uint64_t timestamp_in_ticks,
+                                       uint32_t tick_divisor,
+                                       unsigned timestamp_bits,
+                                       uint64_t reference_timestamp_in_us,
+                                       uint64_t timestamp_offset_in_us = 0);
+    static int64_t convertToUTC(int64_t timestamp_in_us,
+                                double drift_factor,
+                                int64_t utc_offset_in_us);
 
     void synchToTimerOffset(ZTimeVal t);
 
 protected:
     void adjustDeviceTimerWrapAround(int64_t& timer_timestamp_in_us);
-    void adjustEventTimestampWrapAround(int64_t& event_timestamp_in_us);
     ZTimeVal systemTimeNow() const;
 
     /* Timer drift */    
-    ZTimeVal last_driver_timestamp_in_us;
     ZTimeVal last_t0_timestamp_in_us;
     ZTimeVal last_device_timestamp_in_us;
-    ZTimeVal last_event_timestamp_in_us;
-    uint64_t timer_msb_timestamp_part;
-    uint64_t event_msb_timestamp_part;
     ZTimeVal synch_offset;
 
     ZTimeVal average_round_trip_in_us;
-    ZTimeVal last_appl_timestamp_in_us;
 
     // VxReference<VxTimerBase> drift_timer;
 

@@ -127,21 +127,21 @@ typedef struct canNotifyData {
   int eventType;
   union {
     struct {
-      unsigned long time;
+      uint64_t time;
     } busErr;
     struct {
       long id;
-      unsigned long time;
+      uint64_t time;
     } rx;
     struct {
       long id;
-      unsigned long time;
+      uint64_t time;
     } tx;
     struct {
       unsigned char busStatus;
       unsigned char txErrorCounter;
       unsigned char rxErrorCounter;
-      unsigned long time;
+      uint64_t time;
     } status;
   } info;
 } canNotifyData;
@@ -975,7 +975,8 @@ canStatus CANLIBAPI canWriteSync (const CanHandle hnd, unsigned long timeout);
  *                   which is a combination of the \ref canMSG_xxx (including
  *                   \ref canFDMSG_xxx if the CAN FD protocol is enabled) and
  *                   \ref canMSGERR_xxx values.
- * \param[out] time  Pointer to a buffer which receives the message time stamp.
+ * \param[out] time  Pointer to a buffer which receives the UTC timestamp in
+ *                   microseconds.
  *
  * \return \ref canOK (zero) if a message was read.
  * \return \ref canERR_NOMSG (negative) if there was no message available.
@@ -995,7 +996,7 @@ canStatus CANLIBAPI canRead (const CanHandle hnd,
                              void *msg,
                              unsigned int *dlc,
                              unsigned int *flag,
-                             unsigned long *time);
+                             uint64_t *time);
 /**
  * \ingroup CAN
  *
@@ -1032,7 +1033,8 @@ canStatus CANLIBAPI canRead (const CanHandle hnd,
  *                     which is a combination of the \ref canMSG_xxx (including
  *                     \ref canFDMSG_xxx if the CAN FD protocol is enabled) and
  *                     \ref canMSGERR_xxx values.
- * \param[out] time    Pointer to a buffer which receives the message time stamp.
+ * \param[out] time    Pointer to a buffer which receives the UTC timestamp in
+ *                     microseconds.
  * \param[in]  timeout If no message is immediately available, this parameter
  *                     gives the number of milliseconds to wait for a message
  *                     before returning. 0xFFFFFFFF gives an infinite timeout.
@@ -1051,7 +1053,7 @@ canStatus CANLIBAPI canReadWait (const CanHandle hnd,
                                  void *msg,
                                  unsigned int  *dlc,
                                  unsigned int  *flag,
-                                 unsigned long *time,
+                                 uint64_t *time,
                                  unsigned long timeout);
 
 /**

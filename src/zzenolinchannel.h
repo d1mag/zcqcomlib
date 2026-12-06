@@ -102,6 +102,7 @@ private:
     int display_index;
     std::atomic<int> is_open;
     bool driver_ref_held;
+    uint64_t open_start_ref_timestamp_in_us;
     bool is_master;
     bool auto_baud_set;
     ZZenoUSBDevice* zeno_usb_device;

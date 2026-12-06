@@ -93,6 +93,7 @@ private:
     void flushRxFifo();
     void flushTxFifo();
     bool checkOpen();
+    uint64_t convertTimestampToUTC(uint64_t device_timestamp, bool timestamp_is_32_bit);
     bool waitForSpaceInTxFifo(std::unique_lock<std::mutex>& lock, int& timeout_in_ms);
     bool getZenoDeviceTimeInUs(int64_t &timestamp_in_us);
     SendResult sendFD(const uint32_t id, const uint8_t *msg,

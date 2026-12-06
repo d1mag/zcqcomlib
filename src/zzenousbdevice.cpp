@@ -70,7 +70,8 @@ ZZenoUSBDevice::ZZenoUSBDevice(ZZenoCANDriver* _driver,
   fw_version(0),
   t2_clock_start_ref_in_us(0),
   t2_e_clock_start_ref_in_us(0),
-  t2_e_clock_start_diff_utc_us(0),
+  utc_clock_offset_in_us(0),
+  latest_device_clock_in_us(0),
   init_calibrate_count(0),
   drift_time_in_us(0),
   time_drift_in_us(0),
@@ -452,6 +453,31 @@ uint32_t ZZenoUSBDevice::getFWVersion() const
     return fw_version;
 }
 
+int64_t ZZenoUSBDevice::convertDeviceTimeToUTC(int64_t timestamp_in_us) const
+{
+    std::lock_guard<std::mutex> lock(clock_mutex);
+    return ZZenoTimerSynch::convertToUTC(timestamp_in_us, drift_factor,
+                                         utc_clock_offset_in_us);
+}
+
+int64_t ZZenoUSBDevice::convertDeviceTimestampToUTC(
+    uint64_t timestamp_in_ticks, uint32_t tick_divisor, unsigned timestamp_bits,
+    uint64_t timestamp_offset_in_us) const
+{
+    std::lock_guard<std::mutex> lock(clock_mutex);
+    int64_t timestamp_in_us = ZZenoTimerSynch::unwrapTimestampInUs(
+        timestamp_in_ticks, tick_divisor, timestamp_bits,
+        latest_device_clock_in_us, timestamp_offset_in_us);
+    return ZZenoTimerSynch::convertToUTC(timestamp_in_us, drift_factor,
+                                         utc_clock_offset_in_us);
+}
+
+void ZZenoUSBDevice::observeDeviceTimestampInUs(uint64_t timestamp_in_us)
+{
+    std::lock_guard<std::mutex> lock(clock_mutex);
+    latest_device_clock_in_us = std::max(latest_device_clock_in_us, timestamp_in_us);
+}
+
 bool ZZenoUSBDevice::sendAndWhaitReply(ZenoCmd* request, ZenoResponse* reply)
 {
     assert(handle != nullptr);
@@ -611,11 +637,19 @@ void ZZenoUSBDevice::handleInterruptData()
     ZenoIntCmd* zeno_int_cmd = reinterpret_cast<ZenoIntCmd*>(in_interrupt_buffer);
     switch(zeno_int_cmd->h.cmd_id) {
     case ZENO_CLOCK_INFO_INT:  {
+        std::lock_guard<std::mutex> lock(clock_mutex);
         auto t_now = std::chrono::time_point_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()).time_since_epoch();
         auto host_t0 = t_now - std::chrono::microseconds(t2_clock_start_ref_in_us);
         ZenoIntClockInfoCmd* clock_info = reinterpret_cast<ZenoIntClockInfoCmd*>(zeno_int_cmd);
 
+        if (clock_info->clock_divisor == 0) {
+            zError("(ZenoUSB) clock interrupt has a zero divisor");
+            break;
+        }
         ZZenoTimerSynch::ZTimeVal zeno_clock_in_us = ZZenoTimerSynch::ZTimeVal(clock_info->clock_value_t1 / clock_info->clock_divisor);
+        latest_device_clock_in_us = std::max(
+            latest_device_clock_in_us,
+            static_cast<uint64_t>(zeno_clock_in_us.count()));
         auto drift_in_us = std::chrono::microseconds(zeno_clock_in_us) - host_t0;
 
         // zDebug("Zeno clock: %ld - %lld - %lld t_now %lld host_t0 %lld",zeno_clock_in_us.count(), drift_in_us.count(), drift_time_in_us, t_now.count(), host_t0.count());
@@ -826,17 +860,23 @@ void ZZenoUSBDevice::startClockInt()
     auto t_diff = t_now - t0;
 
     /* Estimate around 256us round-trip */
-    t2_clock_start_ref_in_us = t_now.count() + t_diff.count();
-    t2_e_clock_start_ref_in_us = t2_clock_start_ref_in_us;
+    {
+        std::lock_guard<std::mutex> lock(clock_mutex);
+        t2_clock_start_ref_in_us = t_now.count() + t_diff.count();
+        t2_e_clock_start_ref_in_us = t2_clock_start_ref_in_us;
 
-    unsigned long t_now_utc = std::chrono::system_clock::now().time_since_epoch() / std::chrono::microseconds(1);
-    t2_e_clock_start_diff_utc_us = t2_e_clock_start_ref_in_us + t_now_utc - t_now.count();
-    zDebug("start_diff_utc_us = %ld\n", t2_e_clock_start_diff_utc_us);
-    
-    init_calibrate_count = 5;
-    drift_time_in_us = 0;
-    time_drift_in_us = ZZenoTimerSynch::ZTimeVal();
-    drift_factor = 0;
+        int64_t t_now_utc = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        utc_clock_offset_in_us = t2_e_clock_start_ref_in_us + t_now_utc - t_now.count();
+        zDebug("start_diff_utc_us = %lld\n",
+               static_cast<long long>(utc_clock_offset_in_us));
+
+        init_calibrate_count = 5;
+        drift_time_in_us = 0;
+        time_drift_in_us = ZZenoTimerSynch::ZTimeVal();
+        drift_factor = 0;
+        latest_device_clock_in_us = 0;
+    }
 }
 
 void ZZenoUSBDevice::stopClockInt()

@@ -115,6 +115,7 @@ ZZenoLINChannel::ZZenoLINChannel(int _channel_index, int _display_index,
       display_index(_display_index),
     is_open(0),
     driver_ref_held(false),
+    open_start_ref_timestamp_in_us(0),
       is_master(false),
       auto_baud_set(false),
       zeno_usb_device(_usb_can_device),
@@ -189,6 +190,8 @@ bool ZZenoLINChannel::open(bool master)
         return false;
     }
 
+    open_start_ref_timestamp_in_us = reply.clock_start_ref / 70;
+    zeno_usb_device->observeDeviceTimestampInUs(open_start_ref_timestamp_in_us);
     is_master = master;
     tx_pending = false;
 
@@ -413,7 +416,7 @@ ZLINChannel::ReadResult ZZenoLINChannel::readWait(uint8_t& pid, uint8_t *msg,
 
     // Q_ASSERT(rx.dlc <= 8);
     data_length = std::min(rx.dlc,uint8_t(8));
-    timestamp_in_us = uint64_t(rx.timestamp_end / 70);
+    timestamp_in_us = rx.timestamp_start;
     memcpy(msg, rx.data, sizeof(rx.data));
 
     /* Calcuate and check CRC */
@@ -549,6 +552,17 @@ ZLINDriver *ZZenoLINChannel::getLINDriver() const
 
 void ZZenoLINChannel::queueMessage(ZenoLINMessage &message)
 {
+    unsigned timestamp_bits = message.timestamp_start > UINT32_MAX ||
+                              message.timestamp_end > UINT32_MAX ? 64 : 32;
+    message.timestamp_start = static_cast<uint64_t>(
+        zeno_usb_device->convertDeviceTimestampToUTC(
+            message.timestamp_start, 70, timestamp_bits,
+            open_start_ref_timestamp_in_us));
+    message.timestamp_end = static_cast<uint64_t>(
+        zeno_usb_device->convertDeviceTimestampToUTC(
+            message.timestamp_end, 70, timestamp_bits,
+            open_start_ref_timestamp_in_us));
+
     std::lock_guard<std::mutex> lock(rx_message_fifo_mutex);
 
     if ( rx_message_fifo.available() == 0 ) {

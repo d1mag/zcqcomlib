@@ -37,8 +37,7 @@
 
 ZZenoTimerSynch::ZZenoTimerSynch(uint64_t _TIMER_wrap_around_mask,
                                  uint64_t _TIMER_wrap_around_step)
-    : event_msb_timestamp_part(0),
-      TIMER_wrap_around_mask(_TIMER_wrap_around_mask),
+    : TIMER_wrap_around_mask(_TIMER_wrap_around_mask),
       TIMER_wrap_around_step(_TIMER_wrap_around_step)
 {
     /* no op */
@@ -51,53 +50,64 @@ ZZenoTimerSynch::~ZZenoTimerSynch()
 
 void ZZenoTimerSynch::initializeDeviceTimeDrift()
 {
-    last_driver_timestamp_in_us = ZTimeVal();
-    last_event_timestamp_in_us = ZTimeVal();
-    last_appl_timestamp_in_us = ZTimeVal();
     synch_offset = ZTimeVal();
-    timer_msb_timestamp_part = 0;
-    event_msb_timestamp_part = 0;
+    last_device_timestamp_in_us = ZTimeVal();
 }
 
-int64_t ZZenoTimerSynch::caluclateTimeStamp(const int64_t driver_timestamp_in_us, const double drift_factor)
+int64_t ZZenoTimerSynch::unwrapTimestampInUs(uint64_t timestamp_in_ticks,
+                                             uint32_t tick_divisor,
+                                             unsigned timestamp_bits,
+                                             uint64_t reference_timestamp_in_us,
+                                             uint64_t timestamp_offset_in_us)
 {
-    int64_t timestamp_in_us = driver_timestamp_in_us;
-    adjustEventTimestampWrapAround(timestamp_in_us);
-
-    timestamp_in_us += synch_offset.count();
-    double drift = double(timestamp_in_us) * drift_factor;
-    timestamp_in_us -= int64_t(drift);
-
-    // zDebug("Drift %Lf - factor %Lf synch_offset %lld", drift, drift_factor, synch_offset.count());
-
-    // zDebug("last_appl_timestamp_in_us %lld %lld %lld",
-    //        last_appl_timestamp_in_us.count(),
-    //        timestamp_in_us,
-    //        driver_timestamp_in_us);
-
-    if (last_appl_timestamp_in_us.count() > timestamp_in_us) {
-        last_appl_timestamp_in_us ++; /* Advance 1us */
-        timestamp_in_us = last_appl_timestamp_in_us.count();
+    if (tick_divisor == 0) {
+        tick_divisor = 1;
     }
-    else last_appl_timestamp_in_us = ZTimeVal(timestamp_in_us);
+    if (timestamp_bits == 0 || timestamp_bits >= 64) {
+        return static_cast<int64_t>(timestamp_in_ticks / tick_divisor +
+                                    timestamp_offset_in_us);
+    }
 
-    return timestamp_in_us;
+    uint64_t wrap_ticks = uint64_t(1) << timestamp_bits;
+    uint64_t mask = wrap_ticks - 1;
+    uint64_t timestamp_low = timestamp_in_ticks & mask;
+    uint64_t reference_before_offset = reference_timestamp_in_us > timestamp_offset_in_us
+        ? reference_timestamp_in_us - timestamp_offset_in_us : 0;
+    uint64_t reference_ticks = reference_before_offset * tick_divisor;
+    uint64_t reference_epoch = reference_ticks & ~mask;
+    uint64_t candidate = reference_epoch | timestamp_low;
+    uint64_t best = candidate;
+    uint64_t best_distance = candidate > reference_ticks
+        ? candidate - reference_ticks : reference_ticks - candidate;
+
+    if (candidate >= wrap_ticks) {
+        uint64_t earlier = candidate - wrap_ticks;
+        uint64_t distance = earlier > reference_ticks
+            ? earlier - reference_ticks : reference_ticks - earlier;
+        if (distance < best_distance) {
+            best = earlier;
+            best_distance = distance;
+        }
+    }
+    if (candidate <= UINT64_MAX - wrap_ticks) {
+        uint64_t later = candidate + wrap_ticks;
+        uint64_t distance = later > reference_ticks
+            ? later - reference_ticks : reference_ticks - later;
+        if (distance < best_distance) {
+            best = later;
+        }
+    }
+    return static_cast<int64_t>(best / tick_divisor + timestamp_offset_in_us);
 }
 
-
-void ZZenoTimerSynch::onReadTimeoutCheck()
+int64_t ZZenoTimerSynch::convertToUTC(int64_t timestamp_in_us,
+                                      double drift_factor,
+                                      int64_t utc_offset_in_us)
 {
-    /* NOTE: this is very unlikely to happen, it would only happen
-     * if no event, that means, no FlexRay event and no CAN event
-     * in around 40 min, and the 32bit timer in micro-seconds wraps around,
-     * then this could happen.
-     * In that rare case, we need to prevent that the timestamps
-     * on events has it's MSB bits incorrect */
-    if (timer_msb_timestamp_part > event_msb_timestamp_part) {
-        event_msb_timestamp_part = timer_msb_timestamp_part;
-        last_event_timestamp_in_us = last_driver_timestamp_in_us;
-    }
+    timestamp_in_us -= int64_t(double(timestamp_in_us) * drift_factor);
+    return timestamp_in_us + utc_offset_in_us;
 }
+
 
 void ZZenoTimerSynch::synchToTimerOffset(ZZenoTimerSynch::ZTimeVal t)
 {
@@ -107,61 +117,17 @@ void ZZenoTimerSynch::synchToTimerOffset(ZZenoTimerSynch::ZTimeVal t)
 
 void ZZenoTimerSynch::adjustDeviceTimerWrapAround(int64_t& timer_timestamp_in_us)
 {
-    /* Check if timestamp has wrapped around */
-    timer_timestamp_in_us &= TIMER_wrap_around_mask; /* Truncate to 32 bits */
-    auto diff = timer_timestamp_in_us - last_driver_timestamp_in_us.count();
+    uint64_t mask = TIMER_wrap_around_mask;
+    uint64_t step = TIMER_wrap_around_step;
+    uint64_t low = static_cast<uint64_t>(timer_timestamp_in_us) & mask;
+    uint64_t previous = static_cast<uint64_t>(last_device_timestamp_in_us.count()) & mask;
 
-    if (diff < 0) {
-        zDebug("Device timer has wrapped around: %Lx - %Lx - %Lx",
-               last_driver_timestamp_in_us.count(),
-               timer_timestamp_in_us,
-               last_driver_timestamp_in_us.count());
-
-        timer_msb_timestamp_part += TIMER_wrap_around_step;
+    if (low < previous && previous - low > step / 2) {
+        last_device_timestamp_in_us += ZTimeVal(step);
     }
-
-    last_driver_timestamp_in_us = ZTimeVal(timer_timestamp_in_us);
-
-    timer_timestamp_in_us += timer_msb_timestamp_part;
-}
-
-void ZZenoTimerSynch::adjustEventTimestampWrapAround(int64_t& event_timestamp_in_us)
-{
-    /* Check if timestamp has wrapped around */
-    event_timestamp_in_us &= TIMER_wrap_around_mask; /* Truncate to 32 bits */
-    auto diff = event_timestamp_in_us - last_event_timestamp_in_us.count();
-
-    if (diff < 0) {
-        /* Check sanity of timestamp before wrap around */
-        int64_t time_in_us;
-        if (!getDeviceTimeInUs(time_in_us)) {
-            zError("FATAL: could not get time from device, everything is screwed up");
-            return;
-        }
-
-        int64_t t = event_timestamp_in_us + int64_t(event_msb_timestamp_part + TIMER_wrap_around_step);
-        // t -= initial_time_adjust_in_us.count();
-
-        /* Timestamp should not differ too much from device-timestamp -
-         * or something is really screwed up, let's test with 5 seconds, just to be safe */
-        if ( std::abs(time_in_us-t) > 5000000) {
-            /* Just make the timestamp go forward */
-            event_timestamp_in_us = last_event_timestamp_in_us.count()+1;
-            last_event_timestamp_in_us = ZTimeVal(event_timestamp_in_us & int64_t(TIMER_wrap_around_mask));
-
-            event_timestamp_in_us += event_msb_timestamp_part;
-            // event_timestamp_in_us -= initial_time_adjust_in_us.count();
-            return;
-        }
-
-        zDebug("Event timestamp has wrapped around");
-        event_msb_timestamp_part += TIMER_wrap_around_step;
-    }
-
-    last_event_timestamp_in_us = ZTimeVal(event_timestamp_in_us);
-
-    event_timestamp_in_us += event_msb_timestamp_part;
-    // event_timestamp_in_us -= initial_time_adjust_in_us.count();
+    last_device_timestamp_in_us = ZTimeVal(
+        (static_cast<uint64_t>(last_device_timestamp_in_us.count()) & ~mask) | low);
+    timer_timestamp_in_us = last_device_timestamp_in_us.count();
 }
 
 ZZenoTimerSynch::ZTimeVal ZZenoTimerSynch::systemTimeNow() const
