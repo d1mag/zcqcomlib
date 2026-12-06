@@ -101,6 +101,7 @@ private:
     int channel_index;
     int display_index;
     std::atomic<int> is_open;
+    bool driver_ref_held;
     bool is_master;
     bool auto_baud_set;
     ZZenoUSBDevice* zeno_usb_device;

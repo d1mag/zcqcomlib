@@ -101,6 +101,7 @@ private:
 
     int channel_index;
     std::atomic<int> is_open;
+    bool driver_ref_held;
 
     bool is_canfd_mode;
     ZZenoUSBDevice* usb_can_device;

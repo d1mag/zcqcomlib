@@ -94,3 +94,8 @@ target_include_directories(zcqcomlib PUBLIC ${INLCUDE_DIRS})
 target_compile_options(zcqcomlib PUBLIC ${LIBUSB_CFLAGS_OTHER} -pthread)
 
 add_subdirectory(examples)
+
+include(CTest)
+if (BUILD_TESTING AND UNIX)
+    add_subdirectory(tests)
+endif()

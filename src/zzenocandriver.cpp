@@ -57,6 +57,7 @@ const std::string ZZenoCANDriver::getObjectText() const
 
 int ZZenoCANDriver::getNumberOfChannels()
 {
+    std::lock_guard<std::mutex> lock(driver_mutex);
     int channel_count = 0;
     for ( auto device : device_list ) {
         channel_count += device->getCANChannelCount();
@@ -67,12 +68,20 @@ int ZZenoCANDriver::getNumberOfChannels()
 
 const std::string ZZenoCANDriver::getChannelName(int channel_index)
 {
-    ZRef<ZZenoCANChannel> can_channel = static_cast<ZZenoCANChannel*>(getChannel(channel_index));
+    std::lock_guard<std::mutex> lock(driver_mutex);
+    ZRef<ZZenoCANChannel> can_channel =
+        static_cast<ZZenoCANChannel*>(getChannelUnlocked(channel_index));
     if ( can_channel == nullptr ) return std::string();
     return can_channel->getObjectText();
 }
 
 ZCANChannel* ZZenoCANDriver::getChannel(int channel_index)
+{
+    std::lock_guard<std::mutex> lock(driver_mutex);
+    return getChannelUnlocked(channel_index);
+}
+
+ZCANChannel* ZZenoCANDriver::getChannelUnlocked(int channel_index)
 {
     int channel_offset = 0;
     for(auto device : device_list) {
@@ -88,13 +97,8 @@ ZCANChannel* ZZenoCANDriver::getChannel(int channel_index)
 
 bool ZZenoCANDriver::enumerateDevices()
 {
-    bool channel_list_updated;
-
-    driver_mutex.lock();
-    channel_list_updated = enumerateDevicesUnlocked();
-    driver_mutex.unlock();
-
-    return channel_list_updated;
+    std::lock_guard<std::mutex> lock(driver_mutex);
+    return enumerateDevicesUnlocked();
 }
 
 bool ZZenoCANDriver::enumerateDevicesUnlocked()
@@ -117,13 +121,17 @@ bool ZZenoCANDriver::enumerateDevicesUnlocked()
         return false;
     }
 
-    unsigned int device_index = 0;
     bool device_list_updated = false;
-    for (int i = 0; i < cnt; i++) {
+    for (ssize_t i = 0; i < cnt; i++) {
         libusb_device *device = list[i];
 
-        libusb_device_descriptor descriptor;
-        libusb_get_device_descriptor(device, &descriptor);
+        libusb_device_descriptor descriptor{};
+        int descriptor_result = libusb_get_device_descriptor(device, &descriptor);
+        if (descriptor_result < 0) {
+            zError("failed to read USB device descriptor: %s",
+                   ZUSBContext::translateLibUSBErrorCode(descriptor_result).c_str());
+            continue;
+        }
         // qDebug() << "Zeno  USB: " << i << " vendor " << descriptor.idVendor << " product " << descriptor.idProduct;
 
         std::map<int,std::string>::iterator k;
@@ -131,37 +139,29 @@ bool ZZenoCANDriver::enumerateDevicesUnlocked()
             (k = product_id_table.find(descriptor.idProduct)) != product_id_table.end()) {
 
             ZRef<ZZenoUSBDevice> zeno_usb_device;
-            zeno_usb_device = new ZZenoUSBDevice(this,i, device, k->second);
-
-            if ( device_index < device_list.size() ) {
-                /* Check if channel is already at the same index */
-                ZRef<ZZenoUSBDevice> __zeno_usb_device = device_list[device_index];
-                if ( !__zeno_usb_device->isDeviceGoneOrDisconnected() &&
-                     __zeno_usb_device->getSerialNumber() == zeno_usb_device->getSerialNumber() ) {
-                    /* Assume channel already enumerated, don't change */
-                    zeno_usb_device = __zeno_usb_device;
-                } else {
-                    /* New device */
-                    device_list_updated = true;
+            for (const auto& existing_device : device_list) {
+                if (!existing_device->isDeviceGoneOrDisconnected() &&
+                    existing_device->isSameUSBDevice(device)) {
+                    zeno_usb_device = existing_device;
+                    break;
                 }
-            } else {
-                /* New device */
-                device_list_updated = true;
+            }
+            if (zeno_usb_device.get() == nullptr) {
+                zeno_usb_device = new ZZenoUSBDevice(this, static_cast<int>(i), device, k->second);
             }
 
             new_zeno_can_device_list.push_back(zeno_usb_device);
             if (zeno_usb_device->getLINChannelCount() > 0 ) {
                 new_zeno_lin_device_list.push_back(zeno_usb_device);
             }
-            device_index ++;
         }
     }
 
-    if ( !new_zeno_can_device_list.empty() ) {
+    if ( !new_zeno_lin_device_list.empty() ) {
         if ( lin_driver == nullptr ) {
             lin_driver = new ZZenoLINDriver(this);
         }
-        lin_driver->updateDeviceList(new_zeno_can_device_list);
+        lin_driver->updateDeviceList(new_zeno_lin_device_list);
     }
     else {
         if ( lin_driver != nullptr ) {
@@ -171,14 +171,21 @@ bool ZZenoCANDriver::enumerateDevicesUnlocked()
         }
     }
 
-    if ( device_list.size() != new_zeno_can_device_list.size() ) {
-        /* New devices added at the end */
+    if (device_list.size() != new_zeno_can_device_list.size()) {
         device_list_updated = true;
+    } else {
+        for (std::size_t i = 0; i < device_list.size(); ++i) {
+            if (device_list[i].get() != new_zeno_can_device_list[i].get()) {
+                device_list_updated = true;
+                break;
+            }
+        }
     }
 
     device_list = new_zeno_can_device_list;
     device_list.shrink_to_fit();
     libusb_free_device_list(list,1);
+    enumerate_pending = false;
 
     return device_list_updated;
 }
@@ -191,26 +198,21 @@ void ZZenoCANDriver::driverRef()
 
 void ZZenoCANDriver::driverUnref()
 {
-    bool channel_list_updated = false;
-
-    driver_mutex.lock();
-    assert(driver_ref_count >= 0);
-
+    std::lock_guard<std::mutex> lock(driver_mutex);
+    if (driver_ref_count <= 0) {
+        zError("unbalanced CAN driver unref");
+        return;
+    }
     driver_ref_count--;
 
-    // bool channels_enumerated = false;
     if ( driver_ref_count == 0 && enumerate_pending ) {
-        channel_list_updated = enumerateDevicesUnlocked();
-        // channels_enumerated = true;
-        if ( driver_ref_count == 0) channel_list_updated = true;
+        enumerateDevicesUnlocked();
     }
-    driver_mutex.unlock();
-
-    // if ( channel_list_updated ) VxCANDriverFactory::instance()->dispatchChannelListUpdated();
 }
 
 std::vector<ZRef<ZZenoUSBDevice> > ZZenoCANDriver::getZenoDeviceList() const
 {
+    std::lock_guard<std::mutex> lock(driver_mutex);
     return device_list;
 }
 

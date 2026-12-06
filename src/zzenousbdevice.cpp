@@ -54,7 +54,8 @@
 ZZenoUSBDevice::ZZenoUSBDevice(ZZenoCANDriver* _driver,
                                int _device_no, libusb_device* _device,
                                const std::string& _display_name)
-: driver(_driver), usb_context(new ZUSBContext(driver->getUSBContext())),
+: driver(_driver), usb_context_owner(driver->getUSBContext()),
+  usb_context(new ZUSBContext(usb_context_owner.get())),
   device_gone_or_disconnected(false),
   device_no(_device_no), open_ref_count(0),
   device(_device), handle(nullptr),

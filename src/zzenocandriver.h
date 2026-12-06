@@ -63,7 +63,7 @@ public:
     void driverUnref() override;
 
     ZUSBContext* getUSBContext() const {
-        return usb_context;
+        return usb_context.get();
     }
 
     ZZenoLINDriver* getZenoLINDriver() const {
@@ -75,8 +75,9 @@ public:
 private:
     void init();
     bool enumerateDevicesUnlocked();
+    ZCANChannel* getChannelUnlocked(int channel_index);
 
-    ZUSBContext* usb_context;
+    ZRef<ZUSBContext> usb_context;
     std::map<int,std::string> product_id_table;
     std::vector<ZRef<ZZenoUSBDevice> > device_list;
 

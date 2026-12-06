@@ -113,6 +113,8 @@ ZZenoLINChannel::ZZenoLINChannel(int _channel_index, int _display_index,
                                  ZZenoUSBDevice *_usb_can_device)
     : channel_index(_channel_index),
       display_index(_display_index),
+    is_open(0),
+    driver_ref_held(false),
       is_master(false),
       auto_baud_set(false),
       zeno_usb_device(_usb_can_device),
@@ -156,8 +158,18 @@ bool ZZenoLINChannel::open(bool master)
         return false;
     }
 
+    ZZenoLINDriver* lin_driver = zeno_usb_device->getZenoLINDriver();
+    if (lin_driver != nullptr) {
+        lin_driver->driverRef();
+        driver_ref_held = true;
+    }
+
     if (!zeno_usb_device->open()) {
         is_open--;
+        if (driver_ref_held) {
+            driver_ref_held = false;
+            lin_driver->driverUnref();
+        }
         return false;
     }
 
@@ -185,6 +197,8 @@ bool ZZenoLINChannel::open(bool master)
 
 bool ZZenoLINChannel::close()
 {
+    if (is_open.load() <= 0) return false;
+
     busOff();
 
     ZenoClose cmd;
@@ -204,6 +218,10 @@ bool ZZenoLINChannel::close()
 
     zeno_usb_device->close();
     is_open--;
+    if (driver_ref_held) {
+        driver_ref_held = false;
+        zeno_usb_device->getZenoLINDriver()->driverUnref();
+    }
 
     return true;
 }

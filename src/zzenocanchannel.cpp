@@ -52,7 +52,9 @@
 ZZenoCANChannel::ZZenoCANChannel(int _channel_index,
                                  ZZenoUSBDevice* _usb_can_device)
     : channel_index(_channel_index),
-      is_open(false),is_canfd_mode(false),
+      is_open(false),
+      driver_ref_held(false),
+      is_canfd_mode(false),
       usb_can_device(_usb_can_device),
       tx_request_count(0), tx_next_trans_id(0),
       max_outstanding_tx_requests(31),
@@ -117,14 +119,19 @@ bool ZZenoCANChannel::open(int open_flags)
 
     if ( open_flags & ZCANFlags::SharedMode ) {
         last_error_text = "Shared mode not supported on this CAN channel";
+        is_open--;
         return false;
     }
 
     flushRxFifo();
     flushTxFifo();
 
+    usb_can_device->getZenoDriver()->driverRef();
+    driver_ref_held = true;
     if (!usb_can_device->open()) {
         is_open--;
+        driver_ref_held = false;
+        usb_can_device->getZenoDriver()->driverUnref();
         return false;
     }
 
@@ -153,6 +160,7 @@ bool ZZenoCANChannel::open(int open_flags)
     if (!usb_can_device->sendAndWhaitReply(zenoRequest(cmd), zenoReply(reply))) {
         last_error_text = usb_can_device->getLastErrorText();
         zCritical("(ZenoUSB) Ch%d failed to open Zeno CAN channel: %s", channel_index+1, last_error_text.c_str());
+        tx_lock.unlock();
         close();
         return false;
     }
@@ -180,6 +188,8 @@ bool ZZenoCANChannel::open(int open_flags)
 
 bool ZZenoCANChannel::close()
 {
+    if (is_open.load() <= 0) return false;
+
     ZZenoCANChannel::busOff();
 
     std::unique_lock<std::mutex> tx_lock(tx_message_fifo_mutex);
@@ -201,6 +211,10 @@ bool ZZenoCANChannel::close()
     current_bitrate = 0;
     usb_can_device->close();
     is_open--;
+    if (driver_ref_held) {
+        driver_ref_held = false;
+        usb_can_device->getZenoDriver()->driverUnref();
+    }
 
     return true;
 }

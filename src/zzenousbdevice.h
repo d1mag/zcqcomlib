@@ -75,6 +75,9 @@ public:
     ZRef<ZLINChannel> getLINChannel(unsigned int channel_index);
 
     uint32_t getSerialNumber() const;
+    bool isSameUSBDevice(libusb_device* other) const {
+        return device == other;
+    }
 
     uint32_t getFWVersion() const;
 
@@ -130,7 +133,8 @@ protected:
                                ZZenoTimerSynch::ZTimeVal max_adjust);
 
     ZZenoCANDriver* driver;
-    ZUSBContext* usb_context;
+    ZRef<ZUSBContext> usb_context_owner;
+    ZRef<ZUSBContext> usb_context;
     bool device_gone_or_disconnected;
 
     mutable std::mutex device_mutex;

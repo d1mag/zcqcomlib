@@ -49,6 +49,7 @@ const std::string ZZenoLINDriver::getObjectText() const
 
 int ZZenoLINDriver::getNumberOfChannels()
 {
+    std::lock_guard<std::mutex> lock(driver_mutex);
     int channel_count = 0;
     for ( auto device : device_list ) {
         channel_count += device->getLINChannelCount();
@@ -59,17 +60,25 @@ int ZZenoLINDriver::getNumberOfChannels()
 
 const std::string ZZenoLINDriver::getChannelName(int channel_index)
 {
-    ZZenoLINChannel* lin_channel = static_cast<ZZenoLINChannel*>(getChannel(channel_index));
+    std::lock_guard<std::mutex> lock(driver_mutex);
+    ZZenoLINChannel* lin_channel =
+        static_cast<ZZenoLINChannel*>(getChannelUnlocked(channel_index));
     if ( lin_channel == nullptr ) return std::string();
     return lin_channel->getObjectText();
 }
 
 ZLINChannel* ZZenoLINDriver::getChannel(int channel_index)
 {
+    std::lock_guard<std::mutex> lock(driver_mutex);
+    return getChannelUnlocked(channel_index);
+}
+
+ZLINChannel* ZZenoLINDriver::getChannelUnlocked(int channel_index)
+{
     int channel_offset = 0;
     for(auto device : device_list) {
         int index = channel_index - channel_offset;
-        int channel_count = device->getCANChannelCount();
+        int channel_count = device->getLINChannelCount();
 
         if ( index >= 0 && index < channel_count) {
             return device->getLINChannel(index).cast<ZZenoLINChannel>();
@@ -101,20 +110,9 @@ void ZZenoLINDriver::driverUnref()
 
 void ZZenoLINDriver::updateDeviceList(std::vector<ZRef<ZZenoUSBDevice> > _new_device_list)
 {
-    // QMutexLocker lock(&driver_mutex);
-    bool dispatch_channel_list_updated = false;
-
-    driver_mutex.lock();
+    std::lock_guard<std::mutex> lock(driver_mutex);
     new_device_list = _new_device_list;
-
     enumerateLINChannels();
-    dispatch_channel_list_updated = true;
-
-    driver_mutex.unlock();
-
-    // if (dispatch_channel_list_updated ) {
-    //    ZLINDriverFactory::instance()->dispatchChannelListUpdated();
-    // }
 }
 
 void ZZenoLINDriver::enumerateLINChannels()

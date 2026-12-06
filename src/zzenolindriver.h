@@ -61,6 +61,7 @@ public:
 
 private:
     void enumerateLINChannels();
+    ZLINChannel* getChannelUnlocked(int channel_index);
 
     std::vector<ZRef<ZZenoUSBDevice> > device_list;
     std::vector<ZRef<ZZenoUSBDevice> > new_device_list;
